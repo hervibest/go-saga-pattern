@@ -15,6 +15,7 @@ import (
 	"go-saga-pattern/product-svc/internal/repository"
 	"go-saga-pattern/product-svc/internal/repository/store"
 	"log"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -73,7 +74,7 @@ func (uc *productTransactionUseCase) ExpireProductTransactions(ctx context.Conte
 func (uc *productTransactionUseCase) updateAndRestoreProductTransactions(ctx context.Context, transactionID uuid.UUID,
 	status enum.ProductTransactionStatusEnum) error {
 	if err := store.BeginTransaction(ctx, uc.log, uc.databaseStore, func(tx store.Transaction) error {
-		productTransactions, err := uc.productTransactionRepo.FindManyByTrxID(ctx, uc.databaseStore, transactionID, true)
+		productTransactions, err := uc.productTransactionRepo.FindManyByTrxID(ctx, tx, transactionID, true)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to find products by user id", err)
 		}
@@ -87,7 +88,7 @@ func (uc *productTransactionUseCase) updateAndRestoreProductTransactions(ctx con
 			productIDs = append(productIDs, productReq.ProductID)
 		}
 
-		products, err := uc.productRepository.FindManyByIDs(ctx, uc.databaseStore, productIDs, enum.LockTypeUpdateEnum)
+		products, err := uc.productRepository.FindManyByIDs(ctx, tx, productIDs, enum.LockTypeUpdateEnum)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to find products by user id", err)
 		}
@@ -99,7 +100,7 @@ func (uc *productTransactionUseCase) updateAndRestoreProductTransactions(ctx con
 
 		// NO NEED TO VALIDATE QUANTITY OR PRICE
 		for _, productTransaction := range productTransactions {
-			if err := uc.productRepository.RestoreQuantity(ctx, uc.databaseStore, productTransaction.ProductID,
+			if err := uc.productRepository.RestoreQuantity(ctx, tx, productTransaction.ProductID,
 				productTransaction.Quantity); err != nil {
 				if strings.Contains(err.Error(), message.InternalNoRowsAffected) {
 					return helper.NewUseCaseError(errorcode.ErrResourceNotFound, message.ProductNotFoundOrAlreadyDeleted)
@@ -108,7 +109,7 @@ func (uc *productTransactionUseCase) updateAndRestoreProductTransactions(ctx con
 			}
 		}
 
-		err = uc.productTransactionRepo.UpdateStatus(ctx, uc.databaseStore, transactionID, status)
+		err = uc.productTransactionRepo.UpdateStatus(ctx, tx, transactionID, status)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to update many product transactions", err)
 		}
@@ -191,10 +192,11 @@ func (uc *productTransactionUseCase) CheckProductsAndReserve(ctx context.Context
 				return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.RequestedProductMoreThanAvailable)
 			}
 
-			if productReq.Price != product.Price {
+			if math.Round(productReq.Price*100) != math.Round(product.Price*100) {
 				return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.PriceChanged)
 			}
 
+			//TODO N+1 Issue
 			if err := uc.productRepository.ReduceQuantity(ctx, tx, productReq.ProductID, productReq.Quantity); err != nil {
 				if strings.Contains(err.Error(), message.InternalNoRowsAffected) {
 					return helper.NewUseCaseError(errorcode.ErrResourceNotFound, message.ProductNotFoundOrAlreadyDeleted)
@@ -202,11 +204,10 @@ func (uc *productTransactionUseCase) CheckProductsAndReserve(ctx context.Context
 				return helper.WrapInternalServerError(uc.log, "failed to reduce product quantity", err)
 			}
 
-			//TODO finalize
 			productTransaction := &entity.ProductTransaction{
 				TransactionID: request.TransactionID,
 				ProductID:     product.ID,
-				Status:        enum.ProductTransactionStatusComitted,
+				Status:        enum.ProductTransactionStatusReserved,
 				Quantity:      productReq.Quantity,
 				TotalPrice:    product.Price,
 			}
@@ -214,7 +215,7 @@ func (uc *productTransactionUseCase) CheckProductsAndReserve(ctx context.Context
 			productTransactions = append(productTransactions, productTransaction)
 		}
 
-		productTransactions, err = uc.productTransactionRepo.InsertMany(ctx, tx, productTransactions)
+		_, err = uc.productTransactionRepo.InsertMany(ctx, tx, productTransactions)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to insert many product transactions", err)
 		}
@@ -249,7 +250,7 @@ func (uc *productTransactionUseCase) SettleProducts(ctx context.Context, request
 func (uc *productTransactionUseCase) updateProductTransactionsStatus(ctx context.Context, transactionID uuid.UUID,
 	status enum.ProductTransactionStatusEnum) error {
 	if err := store.BeginTransaction(ctx, uc.log, uc.databaseStore, func(tx store.Transaction) error {
-		productTransactions, err := uc.productTransactionRepo.FindManyByTrxID(ctx, uc.databaseStore, transactionID, true)
+		productTransactions, err := uc.productTransactionRepo.FindManyByTrxID(ctx, tx, transactionID, true)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to find products by user id", err)
 		}
@@ -263,7 +264,7 @@ func (uc *productTransactionUseCase) updateProductTransactionsStatus(ctx context
 			productIDs = append(productIDs, productReq.ProductID)
 		}
 
-		products, err := uc.productRepository.FindManyByIDs(ctx, uc.databaseStore, productIDs, enum.LockTypeShareEnum)
+		products, err := uc.productRepository.FindManyByIDs(ctx, tx, productIDs, enum.LockTypeShareEnum)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to find products by user id", err)
 		}
@@ -273,7 +274,7 @@ func (uc *productTransactionUseCase) updateProductTransactionsStatus(ctx context
 			return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.ProductNotFoundOrAlreadyDeleted)
 		}
 
-		err = uc.productTransactionRepo.UpdateStatus(ctx, uc.databaseStore, transactionID, status)
+		err = uc.productTransactionRepo.UpdateStatus(ctx, tx, transactionID, status)
 		if err != nil {
 			uc.log.Error("failed to update many product transactions", zap.Error(err))
 			return helper.WrapInternalServerError(uc.log, "failed to insert many product transactions", err)

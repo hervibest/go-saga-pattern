@@ -56,9 +56,11 @@ func worker(ctx context.Context) error {
 	cancelationUC := usecase.NewCancelationUseCase(databaseStore, transactionRepo, messagingAdapter, logger)
 	schedulerUC := usecase.NewSchedulerUseCase(databaseStore, transactionRepo, transactionUC, cancelationUC, paymentAdapter, logger)
 
-	transactionConsumer := consumer.NewWebhookConsumer(transactionUC, js, logger)
-	go transactionConsumer.Start(ctx)
 	serverErrors := make(chan error, 1)
+	transactionConsumer := consumer.NewWebhookConsumer(transactionUC, js, logger)
+	go func() {
+		serverErrors <- transactionConsumer.Start(ctx)
+	}()
 
 	schedulerRunner := scheduler.NewSchedulerRunner(goCronConfig, schedulerUC, logger)
 	go schedulerRunner.Start()

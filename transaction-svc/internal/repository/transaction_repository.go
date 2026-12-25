@@ -348,7 +348,7 @@ func (r *transactionRepository) FindManyWithDetailByProductID(ctx context.Contex
 		transaction_details AS td
 	ON
 		t.id = td.transaction_id
-	WHERE 
+	AND 
 		td.product_id = $1
 	ORDER BY t.checkout_at DESC, td.created_at ASC
 	LIMIT $2 OFFSET $3

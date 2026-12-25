@@ -1,1 +1,31 @@
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# Go binaries, packages, and test/coverage artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+go.work
+go.work.sum
+/bin/
+/dist/
+/vendor/
+
+# GoLand / JetBrains IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+
+# OS files
+.DS_Store
+Thumbs.db

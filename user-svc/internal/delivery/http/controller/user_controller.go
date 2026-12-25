@@ -38,7 +38,6 @@ func (c *userControlerImpl) LoginUser(ctx *fiber.Ctx) error {
 
 	user, token, err := c.userUC.LoginUser(ctx.UserContext(), request)
 	if err != nil {
-
 		return helper.ErrUseCaseResponseJSON(ctx, "Login user error : ", err, c.logs)
 	}
 

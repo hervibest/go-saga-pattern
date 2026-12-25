@@ -156,12 +156,12 @@ func (uc *userUseCase) VerifyUser(ctx context.Context, token string) (*model.Aut
 		return nil, helper.NewUseCaseError(errorcode.ErrUnauthorized, message.ClientInvalidAccessToken)
 	}
 
-	userId, err := uc.cacheAdapter.Get(ctx, token)
+	revoked, err := uc.cacheAdapter.Get(ctx, token)
 	if err != nil && !errors.Is(err, redis.Nil) {
 		return nil, helper.WrapInternalServerError(uc.logs, "failed to get user id from cache", err)
 	}
 
-	if userId != "" {
+	if revoked != "" {
 		return nil, helper.NewUseCaseError(errorcode.ErrUnauthorized, message.ClientUnauthenticated)
 	}
 
@@ -211,3 +211,9 @@ func (u *userUseCase) Logout(ctx context.Context, request *model.LogoutUserReque
 	}
 	return nil
 }
+
+//jwt exp 20 menit
+//user logout menit ke 5
+//sisa 15
+//token itu harus ditandain revoked
+//berapa ? samad dengan sisa si revoked

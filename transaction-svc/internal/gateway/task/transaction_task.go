@@ -58,9 +58,9 @@ func NewTransactionTask(asynqClient *asynq.Client) TransactionTask {
 
 	ttlFinalStr := utils.GetEnv("TRANSACTION_EXPIRATION_FINAL_TTL")
 	ttlFinalInt, err := strconv.Atoi(ttlFinalStr)
-	if err != nil || ttlInt <= 0 {
-		log.Printf("Invalid TRANSACTION_EXPIRATION_TTL value: %q, defaulting to 120 seconds", ttlStr)
-		ttlInt = 120
+	if err != nil || ttlFinalInt <= 0 {
+		log.Printf("Invalid TRANSACTION_EXPIRATION_FINAL_TTL value: %q, defaulting to 120 seconds", ttlFinalStr)
+		ttlFinalInt = 120
 	}
 
 	return &transactionTask{

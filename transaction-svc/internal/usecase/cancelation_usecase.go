@@ -109,8 +109,8 @@ func (uc *cancelationUseCase) updateTransactionStatusIfPending(ctx context.Conte
 	}
 
 	//Make sure that only pending or token ready or expired transactions can be cancelled
-	if transaction.InternalStatus != enum.TrxInternalStatusPending ||
-		transaction.InternalStatus != enum.TrxInternalStatusTokenReady ||
+	if transaction.InternalStatus != enum.TrxInternalStatusPending &&
+		transaction.InternalStatus != enum.TrxInternalStatusTokenReady &&
 		transaction.InternalStatus != enum.TrxInternalStatusExpired {
 		uc.logs.Warn(message.TransactionIsNotExpirable, zap.String("transactionId", transactionId), zap.String("internalStatus", string(transaction.InternalStatus)))
 		return errors.New(message.TransactionIsNotExpirable)

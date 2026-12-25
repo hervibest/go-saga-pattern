@@ -109,7 +109,7 @@ func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *mo
 			InternalStatus:    enum.TrxInternalStatusPending,
 		}
 
-		transaction, err = uc.transactionRepo.Insert(ctx, uc.databaseStore, transaction)
+		transaction, err = uc.transactionRepo.Insert(ctx, tx, transaction)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to insert transaction", err)
 		}
@@ -124,7 +124,7 @@ func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *mo
 			})
 		}
 
-		_, err = uc.transactionDetailRepo.InsertMany(ctx, uc.databaseStore, transactionDetails)
+		_, err = uc.transactionDetailRepo.InsertMany(ctx, tx, transactionDetails)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to insert transaction details", err)
 		}
@@ -271,7 +271,7 @@ func (uc *transactionUseCase) subscribeMidtransRecoveryAndRetry(adapter adapter.
 			uc.log.Info("[RecoverySignal] Received recovery signal from Redis stream",
 				zap.String("transaction_id", transactionID.String()),
 				zap.String("message_id", msg.ID),
-				zap.String("message_data", msg.Values["data"].(string)))
+				zap.Any("message_values", msg.Values))
 
 			ctx := context.Background()
 			resp, err := adapter.CreateSnapshot(ctx, req)
