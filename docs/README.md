@@ -10,6 +10,7 @@ Welcome to the documentation for **go-saga-pattern**, a distributed transaction 
 | [Business Logic](business-logic.md) | Detailed business rules, Saga orchestration flow, state machines, payment confirmation, expiration, and known implementation notes. |
 | [API, Events & Data Reference](api-and-events.md) | HTTP endpoints, gRPC contracts, NATS JetStream streams/subjects, Asynq tasks, and PostgreSQL schemas. |
 | [Known Issues & Technical Debt](known-issues.md) | Verified logic bugs, transaction/consistency issues, and build/tooling caveats with recommended fixes. |
+| [CDC & Transactional Outbox Plan](cdc-outbox-plan.md) | Implementation plan for replacing direct dual-writes with a Transactional Outbox and Debezium Server CDC into NATS JetStream. |
 
 ---
 
