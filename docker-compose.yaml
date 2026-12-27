@@ -13,6 +13,14 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=4"
+      - "-c"
+      - "max_wal_senders=4"
     environment:
       POSTGRES_USER: ${DB_USERNAME}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -31,6 +39,75 @@ services:
     networks:
       - backend
     command: ["-js", "-m", "8222"]
+
+  nats-init:
+    image: natsio/nats-box:latest
+    depends_on:
+      - nats
+    networks:
+      - backend
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until nats -s nats://nats:4222 stream ls >/dev/null 2>&1; do
+          echo "Waiting for NATS JetStream..."
+          sleep 1
+        done
+        if ! nats -s nats://nats:4222 stream info TRANSACTION_STREAM >/dev/null 2>&1; then
+          nats -s nats://nats:4222 stream add TRANSACTION_STREAM \
+            --subjects="transaction.settled,transaction.committed,transaction.canceled,transaction.expired" \
+            --storage=file \
+            --retention=limits \
+            --discard=old \
+            --replicas=1 \
+            --defaults
+        else
+          echo "TRANSACTION_STREAM already exists"
+        fi
+
+  debezium:
+    image: quay.io/debezium/server:2.7
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_started
+      nats-init:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_SINK_TYPE: nats-jetstream
+      DEBEZIUM_SINK_NATS_JETSTREAM_URL: nats://nats:4222
+      DEBEZIUM_SINK_NATS_JETSTREAM_STORAGE: file
+      DEBEZIUM_SOURCE_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
+      DEBEZIUM_SOURCE_OFFSET_STORAGE_FILE_FILENAME: data/offsets.dat
+      DEBEZIUM_SOURCE_OFFSET_FLUSH_INTERVAL_MS: 1000
+      DEBEZIUM_SOURCE_DATABASE_HOSTNAME: postgres
+      DEBEZIUM_SOURCE_DATABASE_PORT: 5432
+      DEBEZIUM_SOURCE_DATABASE_USER: ${DB_USERNAME}
+      DEBEZIUM_SOURCE_DATABASE_PASSWORD: ${DB_PASSWORD}
+      DEBEZIUM_SOURCE_DATABASE_DBNAME: ${TRANSACTION_DB_NAME}
+      DEBEZIUM_SOURCE_PLUGIN_NAME: pgoutput
+      DEBEZIUM_SOURCE_SLOT_NAME: transaction_outbox_slot
+      DEBEZIUM_SOURCE_PUBLICATION_NAME: transaction_outbox_pub
+      DEBEZIUM_SOURCE_PUBLICATION_AUTOCREATE_MODE: filtered
+      DEBEZIUM_SOURCE_TOPIC_PREFIX: transaction_cdc
+      DEBEZIUM_SOURCE_TABLE_INCLUDE_LIST: public.outbox_events
+      DEBEZIUM_SOURCE_TOMBSTONES_ON_DELETE: "false"
+      DEBEZIUM_TRANSFORMS: outbox
+      DEBEZIUM_TRANSFORMS_OUTBOX_TYPE: io.debezium.transforms.outbox.EventRouter
+      DEBEZIUM_TRANSFORMS_OUTBOX_ROUTE_BY_FIELD: aggregatetype
+      DEBEZIUM_TRANSFORMS_OUTBOX_ROUTE_TOPIC_REPLACEMENT: '\$${routedByValue}'
+      DEBEZIUM_TRANSFORMS_OUTBOX_TABLE_FIELDS_ADDITIONAL_PLACEMENT: type:header:eventType
+      DEBEZIUM_TRANSFORMS_OUTBOX_TABLE_EXPAND_JSON_PAYLOAD: "true"
+      DEBEZIUM_FORMAT_VALUE: json
+      DEBEZIUM_FORMAT_VALUE_SCHEMAS_ENABLE: "false"
+      DEBEZIUM_FORMAT_KEY: json
+      DEBEZIUM_FORMAT_KEY_SCHEMAS_ENABLE: "false"
+      QUARKUS_LOG_CONSOLE_JSON: "false"
+      QUARKUS_LOG_LEVEL: INFO
+    volumes:
+      - debezium_data:/debezium/data
+    networks:
+      - backend
   
   # zookeeper:
   #   image: confluentinc/cp-zookeeper:7.5.3
@@ -79,3 +156,4 @@ networks:
 
 volumes:
   pgdata:
+  debezium_data:

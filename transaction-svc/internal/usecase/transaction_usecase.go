@@ -37,9 +37,9 @@ import (
 type transactionUseCase struct {
 	transactionRepo       repository.TransactionRepository
 	transactionDetailRepo repository.TransactionDetailRepository
+	outboxRepo            repository.OutboxRepository
 	databaseStore         store.DatabaseStore
 	productAdapter        adapter.ProductAdapter
-	messagingAdapter      adapter.MessagingAdapter
 	paymentAdapter        adapter.PaymentAdapter
 	cacheAdapter          adapter.CacheAdapter
 	expireTask            task.TransactionTask
@@ -49,15 +49,15 @@ type transactionUseCase struct {
 }
 
 func NewTransactionUseCase(transactionRepo repository.TransactionRepository, transactionDetailRepo repository.TransactionDetailRepository,
-	databaseStore store.DatabaseStore, productAdapter adapter.ProductAdapter, messagingAdapter adapter.MessagingAdapter, paymentAdapter adapter.PaymentAdapter,
+	outboxRepo repository.OutboxRepository, databaseStore store.DatabaseStore, productAdapter adapter.ProductAdapter, paymentAdapter adapter.PaymentAdapter,
 	cacheAdapter adapter.CacheAdapter, expireTask task.TransactionTask, timeParserHelper helper.TimeParserHelper, validator helper.CustomValidator,
 	log logs.Log) contract.TransactionUseCase {
 	return &transactionUseCase{
 		transactionRepo:       transactionRepo,
 		transactionDetailRepo: transactionDetailRepo,
+		outboxRepo:            outboxRepo,
 		databaseStore:         databaseStore,
 		productAdapter:        productAdapter,
-		messagingAdapter:      messagingAdapter,
 		paymentAdapter:        paymentAdapter,
 		cacheAdapter:          cacheAdapter,
 		expireTask:            expireTask,
@@ -65,6 +65,24 @@ func NewTransactionUseCase(transactionRepo repository.TransactionRepository, tra
 		validator:             validator,
 		log:                   log,
 	}
+}
+
+func (uc *transactionUseCase) insertOutboxEvent(ctx context.Context, db store.Querier, subject string, transactionID string, status string) error {
+	payload, err := json.Marshal(&event.TransactionEvent{
+		TransactionID: transactionID,
+		Status:        status,
+	})
+	if err != nil {
+		return err
+	}
+
+	return uc.outboxRepo.Insert(ctx, db, &entity.OutboxEvent{
+		ID:            uuid.New(),
+		AggregateType: subject,
+		AggregateID:   transactionID,
+		Type:          status,
+		Payload:       payload,
+	})
 }
 
 func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *model.CreateTransactionRequest) (*model.CreateTransactionResponse, error) {
@@ -129,29 +147,18 @@ func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *mo
 			return helper.WrapInternalServerError(uc.log, "failed to insert transaction details", err)
 		}
 
-		return nil
-	}); err != nil {
-		event := &event.TransactionEvent{
-			TransactionID: transactionID.String(),
-			Status:        enum.TransactionEventCancelled,
+		if err := uc.insertOutboxEvent(ctx, tx, "transaction.committed", transaction.ID.String(), enum.TransactionEventCommited); err != nil {
+			return helper.WrapInternalServerError(uc.log, "failed to insert transaction committed outbox event", err)
 		}
 
-		if err := uc.messagingAdapter.Publish(ctx, "transaction.canceled", event); err != nil {
-			uc.log.Error("failed to create transaction", zap.Error(err), zap.String("transaction_id", transactionID.String()))
-			return nil, helper.WrapInternalServerError(uc.log, "failed to publish transaction canceled event", err)
+		return nil
+	}); err != nil {
+		if outboxErr := uc.insertOutboxEvent(ctx, uc.databaseStore, "transaction.canceled", transactionID.String(), enum.TransactionEventCancelled); outboxErr != nil {
+			uc.log.Error("failed to insert transaction canceled outbox event", zap.Error(outboxErr), zap.String("transaction_id", transactionID.String()))
+			return nil, helper.WrapInternalServerError(uc.log, "failed to insert transaction canceled outbox event", outboxErr)
 		}
 
 		return nil, err
-	}
-
-	event := &event.TransactionEvent{
-		TransactionID: transaction.ID.String(),
-		Status:        enum.TransactionEventCommited,
-	}
-
-	if err := uc.messagingAdapter.Publish(ctx, "transaction.committed", event); err != nil {
-		uc.log.Error("failed to publish transaction committed event", zap.Error(err), zap.String("transaction_id", transactionID.String()))
-		return nil, helper.WrapInternalServerError(uc.log, "failed to publish transaction committed event", err)
 	}
 
 	token, redirectUrl, err := uc.getPaymentToken(ctx, transaction)
@@ -420,30 +427,24 @@ func (uc *transactionUseCase) CheckAndUpdateTransaction(ctx context.Context, req
 			return helper.WrapInternalServerError(uc.log, "failed to update transaction callback in database", err)
 		}
 
+		switch transactionStatus {
+		case enum.TransactionStatusCancelled:
+			if err := uc.insertOutboxEvent(ctx, tx, "transaction.canceled", transaction.ID.String(), enum.TransactionEventCancelled); err != nil {
+				return helper.WrapInternalServerError(uc.log, "failed to insert transaction canceled outbox event", err)
+			}
+		case enum.TransactionStatusExpired, enum.TransactionStatusFailed:
+			if err := uc.insertOutboxEvent(ctx, tx, "transaction.expired", transaction.ID.String(), enum.TransactionEventExpired); err != nil {
+				return helper.WrapInternalServerError(uc.log, "failed to insert transaction expired outbox event", err)
+			}
+		case enum.TransactionStatusSuccess:
+			if err := uc.insertOutboxEvent(ctx, tx, "transaction.settled", transaction.ID.String(), enum.TransactionEventSettled); err != nil {
+				return helper.WrapInternalServerError(uc.log, "failed to insert transaction settled outbox event", err)
+			}
+		}
+
 		return nil
 	}); err != nil {
 		return helper.WrapInternalServerError(uc.log, "failed to update transaction callback in database", err)
-	}
-
-	switch transactionStatus {
-	case enum.TransactionStatusCancelled:
-		event := &event.TransactionEvent{
-			TransactionID: transaction.ID.String(),
-			Status:        enum.TransactionEventCancelled,
-		}
-
-		if err := uc.messagingAdapter.Publish(ctx, "transaction.canceled", event); err != nil {
-			return helper.WrapInternalServerError(uc.log, "failed to publish transaction canceled event", err)
-		}
-	case enum.TransactionStatusExpired, enum.TransactionStatusFailed:
-		event := &event.TransactionEvent{
-			TransactionID: transaction.ID.String(),
-			Status:        enum.TransactionEventExpired,
-		}
-
-		if err := uc.messagingAdapter.Publish(ctx, "transaction.expired", event); err != nil {
-			return helper.WrapInternalServerError(uc.log, "failed to publish transaction expired event", err)
-		}
 	}
 
 	if transactionStatus != enum.TransactionStatusSuccess {
@@ -453,15 +454,6 @@ func (uc *transactionUseCase) CheckAndUpdateTransaction(ctx context.Context, req
 			zap.String("internal_status", string(transaction.InternalStatus)))
 
 		return nil
-	}
-
-	event := &event.TransactionEvent{
-		TransactionID: transaction.ID.String(),
-		Status:        enum.TransactionEventSettled,
-	}
-
-	if err := uc.messagingAdapter.Publish(ctx, "transaction.settled", event); err != nil {
-		return helper.WrapInternalServerError(uc.log, "failed to publish transaction settled event", err)
 	}
 
 	return nil

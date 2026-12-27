@@ -3,12 +3,13 @@ package usecase
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"go-saga-pattern/commoner/constant/enum"
 	"go-saga-pattern/commoner/constant/message"
 	"go-saga-pattern/commoner/helper"
 	"go-saga-pattern/commoner/logs"
-	"go-saga-pattern/transaction-svc/internal/adapter"
+	"go-saga-pattern/transaction-svc/internal/entity"
 	"go-saga-pattern/transaction-svc/internal/model/event"
 	"go-saga-pattern/transaction-svc/internal/repository"
 	"go-saga-pattern/transaction-svc/internal/repository/store"
@@ -16,24 +17,43 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
 type cancelationUseCase struct {
-	db               store.DatabaseStore
-	transactionRepo  repository.TransactionRepository
-	messagingAdapter adapter.MessagingAdapter
-	logs             logs.Log
+	db              store.DatabaseStore
+	transactionRepo repository.TransactionRepository
+	outboxRepo      repository.OutboxRepository
+	logs            logs.Log
 }
 
-func NewCancelationUseCase(db store.DatabaseStore, transactionRepo repository.TransactionRepository, messagingAdapter adapter.MessagingAdapter,
+func NewCancelationUseCase(db store.DatabaseStore, transactionRepo repository.TransactionRepository, outboxRepo repository.OutboxRepository,
 	logs logs.Log) contract.CancelationUseCase {
 	return &cancelationUseCase{
-		db:               db,
-		transactionRepo:  transactionRepo,
-		messagingAdapter: messagingAdapter,
-		logs:             logs,
+		db:              db,
+		transactionRepo: transactionRepo,
+		outboxRepo:      outboxRepo,
+		logs:            logs,
 	}
+}
+
+func (uc *cancelationUseCase) insertOutboxEvent(ctx context.Context, db store.Querier, subject string, transactionID string, status string) error {
+	payload, err := json.Marshal(&event.TransactionEvent{
+		TransactionID: transactionID,
+		Status:        status,
+	})
+	if err != nil {
+		return err
+	}
+
+	return uc.outboxRepo.Insert(ctx, db, &entity.OutboxEvent{
+		ID:            uuid.New(),
+		AggregateType: subject,
+		AggregateID:   transactionID,
+		Type:          status,
+		Payload:       payload,
+	})
 }
 
 func (uc *cancelationUseCase) ExpirePendingTransaction(ctx context.Context, transactionId string) error {
@@ -60,6 +80,11 @@ func (uc *cancelationUseCase) ExpireFinalTransaction(ctx context.Context, transa
 			}
 			return helper.WrapInternalServerError(uc.logs, "expire failed", err)
 		}
+
+		if err := uc.insertOutboxEvent(ctx, tx, "transaction.expired", transactionId, enum.TransactionEventExpired); err != nil {
+			return helper.WrapInternalServerError(uc.logs, "failed to insert transaction expired outbox event", err)
+		}
+
 		return nil
 	}); err != nil {
 		if strings.Contains(err.Error(), message.TransactionIsNotExpirable) {
@@ -70,15 +95,6 @@ func (uc *cancelationUseCase) ExpireFinalTransaction(ctx context.Context, transa
 	}
 
 	uc.logs.Info("success expired final transaction", zap.String("transactionId", transactionId))
-	event := &event.TransactionEvent{
-		TransactionID: transactionId,
-		Status:        enum.TransactionEventExpired,
-	}
-
-	if err := uc.messagingAdapter.Publish(ctx, "transaction.expired", event); err != nil {
-		return helper.WrapInternalServerError(uc.logs, "failed to publish transaction expired event", err)
-	}
-
 	return nil
 }
 
@@ -90,6 +106,11 @@ func (uc *cancelationUseCase) CancelPendingTransaction(ctx context.Context, tran
 			}
 			return helper.WrapInternalServerError(uc.logs, "cancel failed", err)
 		}
+
+		if err := uc.insertOutboxEvent(ctx, tx, "transaction.canceled", transactionId, enum.TransactionEventCancelled); err != nil {
+			return helper.WrapInternalServerError(uc.logs, "failed to insert transaction canceled outbox event", err)
+		}
+
 		return nil
 	}); err != nil {
 		if strings.Contains(err.Error(), message.TransactionIsNotExpirable) {

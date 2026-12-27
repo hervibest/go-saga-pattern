@@ -52,8 +52,8 @@ All protected endpoints require a valid JWT Bearer token verified via `user-svc`
 ## 3. NATS JetStream Streams & Subjects
 
 ### `TRANSACTION_STREAM`
-- **Publisher**: `transaction-svc` (web & worker)
-- **Consumer**: `product-svc` (`TransactionConsumer`)
+- **Publisher**: Debezium Server (`EventRouter` SMT streaming `outbox_events` from `transaction-svc` PostgreSQL WAL)
+- **Consumer**: `product-svc` (`TransactionConsumer`, idempotent on terminal states)
 - **Payload**: `{"transaction_id": "<uuid>", "status": "<COMMITED|CANCELLED|SETTLED|EXPIRED>"}`
 
 | Subject | Durable Consumer | Action in `product-svc` |
@@ -90,6 +90,7 @@ All protected endpoints require a valid JWT Bearer token verified via `user-svc`
 - **`products`**: `id` (UUID PK), `user_id`, `name`, `slug`, `description`, `price` (`NUMERIC(19,2) > 0`), `quantity`, `created_at`, `updated_at`, `deleted_at`. Partial unique indexes on `name` and `slug` where `deleted_at IS NULL`.
 - **`product_transactions`**: Composite PK `(transaction_id, product_id)`, `status` (`RESERVED`, `CANCELED`, `COMMITED`, `EXPIRED`, `SETTLED`), `quantity`, `total_price`, lifecycle timestamps (`reserved_at`, `canceled_at`, `committed_at`, `expired_at`, `settled_at`).
 
-### Transaction DB (`transactions`, `transaction_details`)
+### Transaction DB (`transactions`, `transaction_details`, `outbox_events`)
 - **`transactions`**: `id` (UUID PK), `user_id`, `total_price`, `transaction_status` (enum), `internal_status` (enum), `external_status` (enum), `external_settlement_at`, `external_callback_response` (JSONB), `snap_token`, `checkout_at`, `payment_at`, `updated_at`.
 - **`transaction_details`**: `id` (UUID PK), `transaction_id`, `product_id`, `quantity`, `price`, `created_at`.
+- **`outbox_events`**: `id` (UUID PK), `aggregatetype` (NATS subject), `aggregateid` (`transaction_id`), `type` (event status), `payload` (JSONB), `created_at`. Rows are inserted and immediately deleted within the same SQL transaction so Debezium captures the `INSERT` from WAL while keeping the table empty.
