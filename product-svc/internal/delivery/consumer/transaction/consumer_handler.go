@@ -38,29 +38,37 @@ func (s *TransactionConsumer) handleMessage(ctx context.Context, msg *nats.Msg) 
 		return
 	}
 
-	var err error
+	transactionID, err := uuid.Parse(event.TransactionID)
+	if err != nil {
+		s.logs.Error("invalid transaction_id in event payload, acknowledging",
+			zap.Error(err),
+			zap.String("transaction_id", event.TransactionID))
+		_ = msg.Ack()
+		return
+	}
+
 	switch msg.Subject {
 	case "transaction.committed":
 		request := &model.CommitProductTransactionsRequest{
-			TransactionID: uuid.MustParse(event.TransactionID),
+			TransactionID: transactionID,
 		}
 		err = s.transactionUseCase.CommitProductTransactionsRequest(ctx, request)
 
 	case "transaction.settled":
 		request := &model.SettleProductTransactionRequest{
-			TransactionID: uuid.MustParse(event.TransactionID),
+			TransactionID: transactionID,
 		}
 		err = s.transactionUseCase.SettleProducts(ctx, request)
 
 	case "transaction.canceled":
 		request := &model.CancelProductTransactionsRequest{
-			TransactionID: uuid.MustParse(event.TransactionID),
+			TransactionID: transactionID,
 		}
 		err = s.transactionUseCase.CancelProductTransactions(ctx, request)
 
 	case "transaction.expired":
 		request := &model.ExpireProductTransactionsRequest{
-			TransactionID: uuid.MustParse(event.TransactionID),
+			TransactionID: transactionID,
 		}
 		err = s.transactionUseCase.ExpireProductTransactions(ctx, request)
 

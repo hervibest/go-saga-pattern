@@ -39,7 +39,6 @@ func worker(ctx context.Context) error {
 	config.InitWebhookStream(js, logger)
 
 	databaseStore := store.NewDatabaseStore(db)
-	messagingAdapter := adapter.NewMessagingAdapter(js)
 	cacheAdapter := adapter.NewCacheAdapter(redis)
 	paymentAdapter := adapter.NewPaymentAdapter(midtransClient, cacheAdapter, logger)
 
@@ -48,12 +47,13 @@ func worker(ctx context.Context) error {
 
 	transactionRepo := repository.NewTransactionRepository()
 	transactionTransactionRepo := repository.NewTransactionDetailRepository()
+	outboxRepo := repository.NewOutboxRepository()
 
 	transactionTask := task.NewTransactionTask(asyncClient)
 
-	transactionUC := usecase.NewTransactionUseCase(transactionRepo, transactionTransactionRepo, databaseStore, nil, messagingAdapter,
+	transactionUC := usecase.NewTransactionUseCase(transactionRepo, transactionTransactionRepo, outboxRepo, databaseStore, nil,
 		paymentAdapter, cacheAdapter, transactionTask, timeParserHelper, customValidator, logger)
-	cancelationUC := usecase.NewCancelationUseCase(databaseStore, transactionRepo, messagingAdapter, logger)
+	cancelationUC := usecase.NewCancelationUseCase(databaseStore, transactionRepo, outboxRepo, logger)
 	schedulerUC := usecase.NewSchedulerUseCase(databaseStore, transactionRepo, transactionUC, cancelationUC, paymentAdapter, logger)
 
 	serverErrors := make(chan error, 1)

@@ -22,11 +22,10 @@ This document tracks verified bugs, data consistency issues, and build/tooling p
 
 ## 3. Build & Tooling Issues (Open)
 
-### 3.1 `bytedance/sonic` Incompatible with Go 1.24+
-- **Location**: `go.mod` (`github.com/bytedance/sonic v1.13.3`)
-- **Cause**: `sonic@v1.13.3` references internal Go map iterator symbols removed in Go 1.24+ (`undefined: GoMapIterator`).
-- **Impact**: `go build`, `go vet`, and `go test` fail on Go 1.24/1.25 toolchains.
-- **Recommended Fix**: Upgrade `github.com/bytedance/sonic` to a Go 1.24/1.25-compatible version (or pin Go 1.23).
+### 3.1 `bytedance/sonic` Incompatible with Go 1.24+ (Resolved)
+- **Location**: `go.mod` (`github.com/bytedance/sonic`)
+- **Cause**: `sonic@v1.13.3` referenced internal Go map iterator symbols removed in Go 1.24+ (`undefined: GoMapIterator`).
+- **Resolution**: Upgraded `github.com/bytedance/sonic` to latest Go 1.24/1.25-compatible version; `go build ./...` now passes cleanly.
 
 ### 3.2 Makefile Target Typo
 - **Location**: `Makefile` (line 40)

@@ -30,21 +30,21 @@ flowchart LR
     ProductSvc -->|gRPC Auth| UserSvc
 
     TrxWeb -->|Snap API| Midtrans
-    TrxWeb -->|Publish transaction.*| NATS[(NATS JetStream)]
     TrxWeb -->|Enqueue expire tasks| Redis[(Redis / Asynq)]
 
-    Listener -->|Publish webhook.notify| NATS
+    Listener -->|Publish webhook.notify| NATS[(NATS JetStream)]
     NATS -->|Consume webhook.notify| TrxWorker[transaction-svc: worker]
     NATS -->|Consume transaction.*| ProductSvc
     Redis -->|Dequeue expire tasks| TrxWorker
 
     TrxWorker -->|CoreAPI Poll| Midtrans
-    TrxWorker -->|Publish transaction.*| NATS
 
-    UserSvc --- PG[(PostgreSQL)]
+    UserSvc --- PG[(PostgreSQL\nwal_level=logical)]
     ProductSvc --- PG
-    TrxWeb --- PG
-    TrxWorker --- PG
+    TrxWeb -->|Atomic TX + outbox_events| PG
+    TrxWorker -->|Atomic TX + outbox_events| PG
+    PG -->|WAL pgoutput| Debezium[Debezium Server\nEventRouter SMT]
+    Debezium -->|Publish transaction.*| NATS
     UserSvc --- Redis
 ```
 
@@ -57,8 +57,9 @@ flowchart LR
 | **Web Framework** | Fiber v2 + Sonic JSON | High-performance HTTP servers. |
 | **RPC** | gRPC + Protobuf | Synchronous inter-service calls (Auth, Stock Reservation, Ownership check). |
 | **Service Discovery** | HashiCorp Consul | Registers and discovers gRPC service instances (`commoner/discovery/consul`). |
-| **Database** | PostgreSQL 17 (`pgx/v5` + `scany`) | Database-per-service pattern (separate DBs for User, Product, Transaction). |
-| **Message Broker** | NATS JetStream | Durable pub/sub for Saga events (`TRANSACTION_STREAM`) and webhooks (`WEBHOOK_NOTIFY_STREAM`). |
+| **Database** | PostgreSQL 17 (`pgx/v5` + `scany`) | Database-per-service pattern (separate DBs for User, Product, Transaction) with `wal_level=logical` for CDC. |
+| **CDC / Outbox Relay** | Debezium Server 2.7 (`EventRouter` SMT) | Streams `outbox_events` inserts from PostgreSQL WAL directly to NATS JetStream subjects (`transaction.*`). |
+| **Message Broker** | NATS JetStream (`nats-init` bootstrap) | Durable pub/sub for Saga events (`TRANSACTION_STREAM`) and webhooks (`WEBHOOK_NOTIFY_STREAM`). |
 | **Cache & Task Queue** | Redis 7 + Asynq | User session/revocation cache, delayed expiration jobs, and circuit-breaker recovery stream (`midtrans:recovery`). |
 | **Scheduler** | GoCron v2 | Periodic polling of pending/expired transactions against Midtrans CoreAPI. |
 | **Payment Gateway** | Midtrans (Snap & CoreAPI) | Payment token generation and transaction status verification. |

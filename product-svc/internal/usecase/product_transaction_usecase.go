@@ -83,6 +83,17 @@ func (uc *productTransactionUseCase) updateAndRestoreProductTransactions(ctx con
 			return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.ProductTranscationNotFound)
 		}
 
+		currentStatus := productTransactions[0].Status
+		if currentStatus == enum.ProductTransactionStatusCanceled ||
+			currentStatus == enum.ProductTransactionStatusExpired ||
+			currentStatus == enum.ProductTransactionStatusSettled {
+			uc.log.Warn("product transaction already in terminal state, skipping stock restore",
+				zap.String("transaction_id", transactionID.String()),
+				zap.String("current_status", string(currentStatus)),
+				zap.String("target_status", string(status)))
+			return nil
+		}
+
 		productIDs := make([]uuid.UUID, 0, len(productTransactions))
 		for _, productReq := range productTransactions {
 			productIDs = append(productIDs, productReq.ProductID)
@@ -257,6 +268,23 @@ func (uc *productTransactionUseCase) updateProductTransactionsStatus(ctx context
 
 		if len(productTransactions) == 0 {
 			return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.ProductTranscationNotFound)
+		}
+
+		currentStatus := productTransactions[0].Status
+		if currentStatus == status {
+			uc.log.Warn("product transaction already in target status, skipping update",
+				zap.String("transaction_id", transactionID.String()),
+				zap.String("status", string(status)))
+			return nil
+		}
+		if currentStatus == enum.ProductTransactionStatusSettled ||
+			currentStatus == enum.ProductTransactionStatusCanceled ||
+			currentStatus == enum.ProductTransactionStatusExpired {
+			uc.log.Warn("product transaction already in terminal state, ignoring out-of-order transition",
+				zap.String("transaction_id", transactionID.String()),
+				zap.String("current_status", string(currentStatus)),
+				zap.String("target_status", string(status)))
+			return nil
 		}
 
 		productIDs := make([]uuid.UUID, 0, len(productTransactions))

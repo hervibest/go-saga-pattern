@@ -38,14 +38,12 @@ func webServer(ctx context.Context) error {
 	logger, _ := logs.NewLogger()
 	db := config.NewPostgresDatabase()
 	defer db.Close()
-	js := config.NewJetStream(logger)
 	redis := config.NewRedisClient(logger)
 
 	asyncClient := config.NewAsyncConfig()
 	midtransClient := config.NewMidtransClient()
 
 	databaseStore := store.NewDatabaseStore(db)
-	messagingAdapter := adapter.NewMessagingAdapter(js)
 	cacheAdapter := adapter.NewCacheAdapter(redis)
 	paymentAdapter := adapter.NewPaymentAdapter(midtransClient, cacheAdapter, logger)
 
@@ -94,10 +92,11 @@ func webServer(ctx context.Context) error {
 
 	transactionRepo := repository.NewTransactionRepository()
 	transactionTransactionRepo := repository.NewTransactionDetailRepository()
+	outboxRepo := repository.NewOutboxRepository()
 
 	transactionTask := task.NewTransactionTask(asyncClient)
 
-	transactionUC := usecase.NewTransactionUseCase(transactionRepo, transactionTransactionRepo, databaseStore, productAdapter, messagingAdapter,
+	transactionUC := usecase.NewTransactionUseCase(transactionRepo, transactionTransactionRepo, outboxRepo, databaseStore, productAdapter,
 		paymentAdapter, cacheAdapter, transactionTask, timeParserHelper, customValidator, logger)
 
 	transactionController := controller.NewTransactionController(transactionUC, logger)
