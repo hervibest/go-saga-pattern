@@ -12,6 +12,7 @@ Welcome to the documentation for **go-saga-pattern**, a distributed transaction 
 | [Known Issues & Technical Debt](known-issues.md) | Verified logic bugs, transaction/consistency issues, and build/tooling caveats with recommended fixes. |
 | [CDC & Transactional Outbox Plan](cdc-outbox-plan.md) | Implementation plan for replacing direct dual-writes with a Transactional Outbox and Debezium Server CDC into NATS JetStream. |
 | [CDC & Transactional Outbox Progress](cdc-outbox-progress.md) | Implementation summary, phase-by-phase changes, and verification results for the Transactional Outbox + Debezium CDC migration. |
+| [Switchable Broker Plan (NATS ↔ Kafka)](kafka-migration-plan.md) | Plan for making NATS JetStream and Apache Kafka (KRaft) switchable via Docker Compose profiles and `MESSAGING_BROKER`. |
 
 ---
 
