@@ -17,7 +17,9 @@ import (
 	"go-saga-pattern/transaction-svc/internal/repository/store"
 	"go-saga-pattern/transaction-svc/internal/usecase"
 
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/hibiken/asynq"
@@ -28,15 +30,11 @@ func worker(ctx context.Context) error {
 	logger, _ := logs.NewLogger()
 	db := config.NewPostgresDatabase()
 	defer db.Close()
-	js := config.NewJetStream(logger)
 	redis := config.NewRedisClient(logger)
 	asyncClient := config.NewAsyncConfig()
 	midtransClient := config.NewMidtransClient()
 	goCronConfig := config.NewGocron(logger)
 	asynqServer := config.NewAsynqServer()
-
-	config.DeleteWebhookStream(js, logger)
-	config.InitWebhookStream(js, logger)
 
 	databaseStore := store.NewDatabaseStore(db)
 	cacheAdapter := adapter.NewCacheAdapter(redis)
@@ -57,10 +55,26 @@ func worker(ctx context.Context) error {
 	schedulerUC := usecase.NewSchedulerUseCase(databaseStore, transactionRepo, transactionUC, cancelationUC, paymentAdapter, logger)
 
 	serverErrors := make(chan error, 1)
-	transactionConsumer := consumer.NewWebhookConsumer(transactionUC, js, logger)
-	go func() {
-		serverErrors <- transactionConsumer.Start(ctx)
-	}()
+	broker := strings.ToLower(strings.TrimSpace(os.Getenv("MESSAGING_BROKER")))
+	if broker == "kafka" {
+		kafkaConsumer, err := consumer.NewKafkaWebhookConsumer(transactionUC, os.Getenv("KAFKA_BROKERS"), logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize kafka webhook consumer: %w", err)
+		}
+		logger.Info("Worker using Kafka messaging broker")
+		go func() {
+			serverErrors <- kafkaConsumer.Start(ctx)
+		}()
+	} else {
+		js := config.NewJetStream(logger)
+		config.DeleteWebhookStream(js, logger)
+		config.InitWebhookStream(js, logger)
+		logger.Info("Worker using NATS JetStream messaging broker")
+		transactionConsumer := consumer.NewWebhookConsumer(transactionUC, js, logger)
+		go func() {
+			serverErrors <- transactionConsumer.Start(ctx)
+		}()
+	}
 
 	schedulerRunner := scheduler.NewSchedulerRunner(goCronConfig, schedulerUC, logger)
 	go schedulerRunner.Start()
