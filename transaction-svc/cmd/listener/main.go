@@ -15,7 +15,9 @@ import (
 	"go-saga-pattern/transaction-svc/internal/delivery/web/route"
 	"go-saga-pattern/transaction-svc/internal/usecase"
 
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/gofiber/fiber/v2"
@@ -33,9 +35,22 @@ func webServer(ctx context.Context) error {
 	logger, _ := logs.NewLogger()
 	db := config.NewPostgresDatabase()
 	defer db.Close()
-	js := config.NewJetStream(logger)
 
-	messagingAdapter := adapter.NewMessagingAdapter(js)
+	var messagingAdapter adapter.MessagingAdapter
+	broker := strings.ToLower(strings.TrimSpace(os.Getenv("MESSAGING_BROKER")))
+	if broker == "kafka" {
+		kafkaAdapter, closeKafka, err := adapter.NewKafkaMessagingAdapter(os.Getenv("KAFKA_BROKERS"))
+		if err != nil {
+			return fmt.Errorf("failed to initialize kafka messaging adapter: %w", err)
+		}
+		defer closeKafka()
+		messagingAdapter = kafkaAdapter
+		logger.Info("Listener using Kafka messaging broker")
+	} else {
+		js := config.NewJetStream(logger)
+		messagingAdapter = adapter.NewMessagingAdapter(js)
+		logger.Info("Listener using NATS JetStream messaging broker")
+	}
 
 	registry, err := consul.NewRegistry(serverConfig.ConsulAddr, serverConfig.ListenerSvcName)
 	if err != nil {

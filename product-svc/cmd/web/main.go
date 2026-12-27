@@ -20,8 +20,10 @@ import (
 	"go-saga-pattern/product-svc/internal/repository"
 	"go-saga-pattern/product-svc/internal/usecase"
 	"net"
+	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/gofiber/fiber/v2"
@@ -44,9 +46,6 @@ func webServer(ctx context.Context) error {
 	defer db.Close()
 
 	databaseStore := store.NewDatabaseStore(db)
-	jetStreamConfig := config.NewJetStream(logger)
-	config.DeleteTransactionStream(jetStreamConfig, logger)
-	config.InitTransactionStream(jetStreamConfig, logger)
 
 	customValidator := helper.NewCustomValidator()
 
@@ -122,9 +121,25 @@ func webServer(ctx context.Context) error {
 		serverErrors <- app.Listen(fmt.Sprintf("%s:%s", serverConfig.ProductHTTPAddr, serverConfig.ProductHTTPPort))
 	}()
 
-	transactionConsumer := consumer.NewTransactionConsumer(productTransactionUC, jetStreamConfig, logger)
-	if err := transactionConsumer.ConsumeAllEvents(ctx); err != nil {
-		logger.Error("Failed to consume transaction events", zap.Error(err))
+	broker := strings.ToLower(strings.TrimSpace(os.Getenv("MESSAGING_BROKER")))
+	if broker == "kafka" {
+		kafkaConsumer, err := consumer.NewKafkaTransactionConsumer(productTransactionUC, os.Getenv("KAFKA_BROKERS"), logger)
+		if err != nil {
+			return fmt.Errorf("failed to initialize kafka transaction consumer: %w", err)
+		}
+		logger.Info("Product service using Kafka messaging broker")
+		if err := kafkaConsumer.ConsumeAllEvents(ctx); err != nil {
+			logger.Error("Failed to consume Kafka transaction events", zap.Error(err))
+		}
+	} else {
+		jetStreamConfig := config.NewJetStream(logger)
+		config.DeleteTransactionStream(jetStreamConfig, logger)
+		config.InitTransactionStream(jetStreamConfig, logger)
+		logger.Info("Product service using NATS JetStream messaging broker")
+		transactionConsumer := consumer.NewTransactionConsumer(productTransactionUC, jetStreamConfig, logger)
+		if err := transactionConsumer.ConsumeAllEvents(ctx); err != nil {
+			logger.Error("Failed to consume transaction events", zap.Error(err))
+		}
 	}
 
 	select {
