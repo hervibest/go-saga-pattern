@@ -9,6 +9,7 @@ import (
 	"go-saga-pattern/transaction-svc/internal/entity"
 	"go-saga-pattern/transaction-svc/internal/model"
 	"go-saga-pattern/transaction-svc/internal/repository/store"
+	"time"
 
 	"github.com/georgysavva/scany/v2/pgxscan"
 	"github.com/lib/pq"
@@ -20,6 +21,7 @@ type TransactionRepository interface {
 	FindByUserID(ctx context.Context, db store.Querier, userID string) ([]*entity.Transaction, error)
 	FindDetailByID(ctx context.Context, db store.Querier, userID string) ([]*entity.TransactionWithDetail, error)
 	FindManyCheckable(ctx context.Context, tx store.Querier) ([]*entity.Transaction, error)
+	FindStaleInitiated(ctx context.Context, db store.Querier, olderThan time.Duration) ([]*entity.Transaction, error)
 	FindManyByUserID(ctx context.Context, db store.Querier, request *model.UserSearchTransactionRequest) ([]*entity.TransactionWithTotal, *web.PageMetadata, error)
 	FindManyWithDetailByUserID(ctx context.Context, db store.Querier, request *model.UserSearchTransactionRequest) ([]*entity.TransactionWithDetailAndTotal, *web.PageMetadata, error)
 	FindManyWithDetailByProductID(ctx context.Context, db store.Querier, request *model.OwnerSearchTransactionRequest) ([]*entity.TransactionWithDetailAndTotal, *web.PageMetadata, error)
@@ -76,6 +78,26 @@ func (r *transactionRepository) FindByID(ctx context.Context, db store.Querier, 
 	}
 
 	return transaction, nil
+}
+
+func (r *transactionRepository) FindStaleInitiated(ctx context.Context, db store.Querier, olderThan time.Duration) ([]*entity.Transaction, error) {
+	var transactions []*entity.Transaction
+	query := `
+	SELECT
+		id, user_id, total_price, transaction_status, internal_status,
+		external_status, external_settlement_at, external_callback_response,
+		checkout_at, payment_at, updated_at
+	FROM
+		transactions
+	WHERE
+		internal_status = $1
+		AND checkout_at < NOW() - ($2 * INTERVAL '1 second')
+	`
+	if err := pgxscan.Select(ctx, db, &transactions, query, enum.TrxInternalStatusInitiated, int(olderThan.Seconds())); err != nil {
+		return nil, err
+	}
+
+	return transactions, nil
 }
 
 func (r *transactionRepository) FindByUserID(ctx context.Context, db store.Querier, userID string) ([]*entity.Transaction, error) {

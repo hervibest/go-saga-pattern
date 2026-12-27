@@ -3,6 +3,7 @@ package enum
 type TrxInternalStatus string
 
 var (
+	TrxInternalStatusInitiated             TrxInternalStatus = "INITIATED"
 	TrxInternalStatusPending               TrxInternalStatus = "PENDING"
 	TrxInternalStatusTokenReady            TrxInternalStatus = "TOKEN_READY"
 	TrxInternalStatusExpired               TrxInternalStatus = "EXPIRED"

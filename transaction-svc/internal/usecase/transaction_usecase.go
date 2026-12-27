@@ -104,35 +104,29 @@ func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *mo
 	uc.log.Info("Creating transaction", zap.String("user_id", request.UserID.String()), zap.Any("products", productReqs))
 	transactionID := uuid.New()
 
-	products, err := uc.productAdapter.CheckProductAndReserve(ctx, transactionID, productReqs)
-	if err != nil {
-		uc.log.Warn("failed to check product and reserve", zap.Error(err), zap.String("transaction_id", transactionID.String()))
-		return nil, err
+	var totalPrice float64
+	for _, product := range productReqs {
+		totalPrice += product.Price * float64(product.Quantity)
 	}
 
+	// Step 1: Persist INITIATED saga state before calling downstream product-svc
+	// so crashes between reservation and commit can be recovered by the worker.
 	if err := store.BeginTransaction(ctx, uc.log, uc.databaseStore, func(tx store.Transaction) error {
-		//test purpose
-		// return helper.NewUseCaseError(errorcode.ErrInvalidArgument, message.PriceChanged)
-
-		var totalPrice float64
-		for _, product := range productReqs {
-			totalPrice += product.Price * float64(product.Quantity)
-		}
-
 		transaction = &entity.Transaction{
 			ID:                transactionID,
 			UserID:            request.UserID,
 			TotalPrice:        totalPrice,
 			TransactionStatus: enum.TransactionStatusPending,
-			InternalStatus:    enum.TrxInternalStatusPending,
+			InternalStatus:    enum.TrxInternalStatusInitiated,
 		}
 
+		var err error
 		transaction, err = uc.transactionRepo.Insert(ctx, tx, transaction)
 		if err != nil {
-			return helper.WrapInternalServerError(uc.log, "failed to insert transaction", err)
+			return helper.WrapInternalServerError(uc.log, "failed to insert initiated transaction", err)
 		}
 
-		transactionDetails = make([]*entity.TransactionDetail, 0, len(products))
+		transactionDetails = make([]*entity.TransactionDetail, 0, len(productReqs))
 		for _, product := range productReqs {
 			transactionDetails = append(transactionDetails, &entity.TransactionDetail{
 				TransactionID: transaction.ID,
@@ -145,6 +139,42 @@ func (uc *transactionUseCase) CreateTransaction(ctx context.Context, request *mo
 		_, err = uc.transactionDetailRepo.InsertMany(ctx, tx, transactionDetails)
 		if err != nil {
 			return helper.WrapInternalServerError(uc.log, "failed to insert transaction details", err)
+		}
+
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Step 2: Reserve stock synchronously in product-svc
+	_, err := uc.productAdapter.CheckProductAndReserve(ctx, transactionID, productReqs)
+	if err != nil {
+		uc.log.Warn("failed to check product and reserve, cancelling initiated transaction", zap.Error(err), zap.String("transaction_id", transactionID.String()))
+		if cancelErr := store.BeginTransaction(ctx, uc.log, uc.databaseStore, func(tx store.Transaction) error {
+			now := time.Now()
+			transaction.TransactionStatus = enum.TransactionStatusCancelled
+			transaction.InternalStatus = enum.TrxInternalStatusCancelledBySystem
+			transaction.UpdatedAt = &now
+			if updateErr := uc.transactionRepo.UpdateStatus(ctx, tx, transaction); updateErr != nil {
+				return updateErr
+			}
+			// Emit transaction.canceled in case the gRPC call timed out after product-svc reserved stock.
+			return uc.insertOutboxEvent(ctx, tx, "transaction.canceled", transactionID.String(), enum.TransactionEventCancelled)
+		}); cancelErr != nil {
+			uc.log.Error("failed to cancel initiated transaction after reserve failure", zap.Error(cancelErr), zap.String("transaction_id", transactionID.String()))
+		}
+		return nil, err
+	}
+
+	// Step 3: Atomically transition INITIATED -> PENDING and emit transaction.committed via outbox
+	if err := store.BeginTransaction(ctx, uc.log, uc.databaseStore, func(tx store.Transaction) error {
+		now := time.Now()
+		transaction.TransactionStatus = enum.TransactionStatusPending
+		transaction.InternalStatus = enum.TrxInternalStatusPending
+		transaction.UpdatedAt = &now
+
+		if err := uc.transactionRepo.UpdateStatus(ctx, tx, transaction); err != nil {
+			return helper.WrapInternalServerError(uc.log, "failed to update transaction status to pending", err)
 		}
 
 		if err := uc.insertOutboxEvent(ctx, tx, "transaction.committed", transaction.ID.String(), enum.TransactionEventCommited); err != nil {

@@ -17,6 +17,7 @@ import (
 	"log"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -27,6 +28,7 @@ type ProductTransactionUseCase interface {
 	CheckProductsAndReserve(ctx context.Context, request *model.CheckProductsQuantityRequest) (*model.CheckProductsQuantityRequestResponse, error)
 	CommitProductTransactionsRequest(ctx context.Context, request *model.CommitProductTransactionsRequest) error
 	ExpireProductTransactions(ctx context.Context, request *model.ExpireProductTransactionsRequest) error
+	ExpireStaleReservations(ctx context.Context, ttl time.Duration) error
 	SettleProducts(ctx context.Context, request *model.SettleProductTransactionRequest) error
 	updateAndRestoreProductTransactions(ctx context.Context, transactionID uuid.UUID, status enum.ProductTransactionStatusEnum) error
 }
@@ -65,6 +67,24 @@ func (uc *productTransactionUseCase) CancelProductTransactions(ctx context.Conte
 func (uc *productTransactionUseCase) ExpireProductTransactions(ctx context.Context, request *model.ExpireProductTransactionsRequest) error {
 	if err := uc.updateAndRestoreProductTransactions(ctx, request.TransactionID, enum.ProductTransactionStatusExpired); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func (uc *productTransactionUseCase) ExpireStaleReservations(ctx context.Context, ttl time.Duration) error {
+	trxIDs, err := uc.productTransactionRepo.FindStaleReservedTrxIDs(ctx, uc.databaseStore, ttl)
+	if err != nil {
+		return helper.WrapInternalServerError(uc.log, "failed to find stale reserved product transactions", err)
+	}
+
+	for _, trxID := range trxIDs {
+		uc.log.Warn("Expiring stale RESERVED product transaction", zap.String("transaction_id", trxID.String()))
+		if err := uc.updateAndRestoreProductTransactions(ctx, trxID, enum.ProductTransactionStatusExpired); err != nil {
+			uc.log.Error("failed to expire stale reserved product transaction",
+				zap.String("transaction_id", trxID.String()),
+				zap.Error(err))
+		}
 	}
 
 	return nil

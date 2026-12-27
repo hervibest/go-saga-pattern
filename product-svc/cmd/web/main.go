@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"go.uber.org/zap"
@@ -141,6 +142,32 @@ func webServer(ctx context.Context) error {
 			logger.Error("Failed to consume transaction events", zap.Error(err))
 		}
 	}
+
+	reservationTTL := 120 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("PRODUCT_RESERVATION_TTL_SECONDS")); err == nil && v > 0 {
+		reservationTTL = time.Duration(v) * time.Second
+	}
+	reaperInterval := 30 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("PRODUCT_RESERVATION_REAPER_INTERVAL_SECONDS")); err == nil && v > 0 {
+		reaperInterval = time.Duration(v) * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(reaperInterval)
+		defer ticker.Stop()
+		logger.Info("Started product reservation TTL reaper",
+			zap.Duration("ttl", reservationTTL),
+			zap.Duration("interval", reaperInterval))
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := productTransactionUC.ExpireStaleReservations(ctx, reservationTTL); err != nil {
+					logger.Error("Reservation reaper failed", zap.Error(err))
+				}
+			}
+		}
+	}()
 
 	select {
 	case <-ctx.Done():

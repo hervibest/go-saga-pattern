@@ -123,6 +123,42 @@ func (uc *cancelationUseCase) CancelPendingTransaction(ctx context.Context, tran
 	return nil
 }
 
+func (uc *cancelationUseCase) CancelStaleInitiatedTransactions(ctx context.Context, ttl time.Duration) error {
+	staleTrxs, err := uc.transactionRepo.FindStaleInitiated(ctx, uc.db, ttl)
+	if err != nil {
+		return helper.WrapInternalServerError(uc.logs, "failed to find stale initiated transactions", err)
+	}
+
+	for _, trx := range staleTrxs {
+		trxID := trx.ID.String()
+		uc.logs.Warn("Recovering stale INITIATED transaction", zap.String("transaction_id", trxID))
+		if err := store.BeginTransaction(ctx, uc.logs, uc.db, func(tx store.Transaction) error {
+			locked, err := uc.transactionRepo.FindByID(ctx, tx, trxID, true)
+			if err != nil {
+				return err
+			}
+			if locked.InternalStatus != enum.TrxInternalStatusInitiated {
+				return nil
+			}
+
+			now := time.Now()
+			locked.TransactionStatus = enum.TransactionStatusCancelled
+			locked.InternalStatus = enum.TrxInternalStatusCancelledBySystem
+			locked.UpdatedAt = &now
+
+			if err := uc.transactionRepo.UpdateStatus(ctx, tx, locked); err != nil {
+				return err
+			}
+
+			return uc.insertOutboxEvent(ctx, tx, "transaction.canceled", trxID, enum.TransactionEventCancelled)
+		}); err != nil {
+			uc.logs.Error("failed to recover stale initiated transaction", zap.String("transaction_id", trxID), zap.Error(err))
+		}
+	}
+
+	return nil
+}
+
 func (uc *cancelationUseCase) updateTransactionStatusIfPending(ctx context.Context, tx store.Querier, transactionId string, status enum.TrxInternalStatus) error {
 	transaction, err := uc.transactionRepo.FindByID(ctx, tx, transactionId, true)
 	if err != nil {

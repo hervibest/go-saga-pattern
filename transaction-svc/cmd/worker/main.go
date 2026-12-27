@@ -19,10 +19,13 @@ import (
 
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/hibiken/asynq"
+	"go.uber.org/zap"
 )
 
 // ISSUE : nil in some usecase (i think it was not a good idea and best practice)
@@ -86,6 +89,32 @@ func worker(ctx context.Context) error {
 	mux.HandleFunc(task.TypeTransactionExpireFinal, expireTaskHandler.HandleFinalExpire)
 	go func() {
 		serverErrors <- asynqServer.Run(mux)
+	}()
+
+	initiatedTTL := 120 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("INITIATED_TTL_SECONDS")); err == nil && v > 0 {
+		initiatedTTL = time.Duration(v) * time.Second
+	}
+	initiatedInterval := 30 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("INITIATED_RECOVERY_INTERVAL_SECONDS")); err == nil && v > 0 {
+		initiatedInterval = time.Duration(v) * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(initiatedInterval)
+		defer ticker.Stop()
+		logger.Info("Started INITIATED transaction recovery worker",
+			zap.Duration("ttl", initiatedTTL),
+			zap.Duration("interval", initiatedInterval))
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := cancelationUC.CancelStaleInitiatedTransactions(ctx, initiatedTTL); err != nil {
+					logger.Error("INITIATED transaction recovery failed", zap.Error(err))
+				}
+			}
+		}
 	}()
 
 	select {

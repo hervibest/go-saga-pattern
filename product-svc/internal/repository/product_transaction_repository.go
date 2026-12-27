@@ -7,6 +7,7 @@ import (
 	"go-saga-pattern/product-svc/internal/entity"
 	"go-saga-pattern/product-svc/internal/repository/store"
 	"strings"
+	"time"
 
 	"github.com/georgysavva/scany/v2/pgxscan"
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 
 type ProductTransactionRepository interface {
 	FindManyByTrxID(ctx context.Context, db store.Querier, transactionID uuid.UUID, forUpdate bool) ([]*entity.ProductTransaction, error)
+	FindStaleReservedTrxIDs(ctx context.Context, db store.Querier, olderThan time.Duration) ([]uuid.UUID, error)
 	Insert(ctx context.Context, db store.Querier, productTransaction *entity.ProductTransaction) (*entity.ProductTransaction, error)
 	UpdateStatus(ctx context.Context, db store.Querier, transactionID uuid.UUID, status enum.ProductTransactionStatusEnum) error
 	InsertMany(ctx context.Context, db store.Querier, productTransactions []*entity.ProductTransaction) ([]*entity.ProductTransaction, error)
@@ -92,6 +94,21 @@ func (r *productTransactionRepository) FindManyByTrxID(ctx context.Context, db s
 	}
 
 	return productTransactions, nil
+}
+
+func (r *productTransactionRepository) FindStaleReservedTrxIDs(ctx context.Context, db store.Querier, olderThan time.Duration) ([]uuid.UUID, error) {
+	var trxIDs []uuid.UUID
+	query := `
+	SELECT DISTINCT transaction_id
+	FROM product_transactions
+	WHERE status = $1
+	  AND reserved_at < NOW() - ($2 * INTERVAL '1 second')
+	`
+	if err := pgxscan.Select(ctx, db, &trxIDs, query, enum.ProductTransactionStatusReserved, int(olderThan.Seconds())); err != nil {
+		return nil, err
+	}
+
+	return trxIDs, nil
 }
 
 func (r *productTransactionRepository) InsertMany(ctx context.Context, db store.Querier,
