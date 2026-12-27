@@ -64,6 +64,7 @@ sequenceDiagram
     participant T as Transaction Web
     participant P as Product Service
     participant DB as Transaction DB
+    participant D as Debezium Server
     participant N as NATS JetStream
     participant M as Midtrans Snap
     participant A as Asynq (Redis)
@@ -74,12 +75,15 @@ sequenceDiagram
         P-->>T: Error (stock/price/not found)
         T-->>C: Error response
     end
-    T->>DB: Insert transaction (PENDING) + details
+    T->>DB: Atomic TX: Insert transaction (PENDING) + details + outbox_events (transaction.committed)
     alt DB Insert Failed (Compensation)
-        T->>N: Publish transaction.canceled
+        T->>DB: Insert standalone outbox_events (transaction.canceled)
+        DB-->>D: WAL Capture
+        D->>N: Publish transaction.canceled
         T-->>C: Error response
     end
-    T->>N: Publish transaction.committed
+    DB-->>D: WAL Capture
+    D->>N: Publish transaction.committed
     T->>M: CreateSnapshot(trxID, totalPrice)
     alt Snap Success
         T->>DB: Update SnapToken + InternalStatus=TOKEN_READY
@@ -97,7 +101,7 @@ When a Snap token is saved (`updateTransactionToken`), two delayed Asynq tasks a
 1. **`transaction:expire` (Stage 1 — Soft Expire)**:
    - Calls `ExpirePendingTransaction`: sets `transaction_status = EXPIRED` and `internal_status = EXPIRED`, clears `snap_token`. Does **not** release stock yet, allowing a grace window for in-flight payments.
 2. **`transaction:expire:final` (Stage 2 — Final Expire)**:
-   - Calls `ExpireFinalTransaction`: sets `transaction_status = EXPIRED` and `internal_status = EXPIRED_CHECKED_INVALID`, clears `snap_token`, and publishes `transaction.expired` to NATS so `product-svc` restores stock.
+   - Calls `ExpireFinalTransaction`: atomically sets `transaction_status = EXPIRED` and `internal_status = EXPIRED_CHECKED_INVALID`, clears `snap_token`, and inserts a `transaction.expired` row into `outbox_events` (relayed by Debezium Server to NATS so `product-svc` restores stock).
 
 ### Payment Confirmation (`CheckAndUpdateTransaction`)
 Triggered by either the **Webhook Consumer** (`webhook.notify`) or the **GoCron Scheduler** (`CheckTransactionStatus`). Executed inside a DB transaction with row lock (`FindByID(..., true)`):
@@ -115,10 +119,10 @@ Triggered by either the **Webhook Consumer** (`webhook.notify`) or the **GoCron 
    - `expire` → `EXPIRED` / `EXPIRED_CHECKED_INVALID`
    - `failure` / `deny` → `FAILED` / `FAILED`
    - `cancel` → `CANCELED` / `CANCELED_BY_SYSTEM`
-5. **Saga Event Emission (post-commit)**:
-   - `CANCELED` → publishes `transaction.canceled`
-   - `EXPIRED` or `FAILED` → publishes `transaction.expired`
-   - `SUCCESS` → publishes `transaction.settled`
+5. **Atomic Outbox Event Emission (in-transaction → Debezium CDC → NATS)**:
+   - `CANCELED` → inserts `transaction.canceled` into `outbox_events`
+   - `EXPIRED` or `FAILED` → inserts `transaction.expired` into `outbox_events`
+   - `SUCCESS` → inserts `transaction.settled` into `outbox_events`
 
 ### Transaction Queries
 - `UserSearch` / `UserSearchWithDetail`: Paginated history for the authenticated buyer.
