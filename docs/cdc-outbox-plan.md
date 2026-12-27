@@ -10,6 +10,7 @@ Currently, `transaction-svc` commits state changes to PostgreSQL and then publis
 | `CreateTransaction` compensation (`transaction_usecase.go`) | On DB error, publishes `transaction.canceled` directly to NATS. | If the NATS publish fails, reserved stock in `product-svc` is permanently leaked. |
 | `ExpireFinalTransaction` (`cancelation_usecase.go`) | Commits `EXPIRED_CHECKED_INVALID`, then publishes `transaction.expired` to NATS. | If publish fails, Asynq retries see `EXPIRED_CHECKED_INVALID`, return `nil`, and stock is never restored. |
 | `CheckAndUpdateTransaction` (`transaction_usecase.go`) | Updates transaction status in PostgreSQL, then publishes `transaction.settled` / `expired` / `canceled`. | Crash or broker outage after commit leaves `product-svc` out of sync. |
+| `CancelPendingTransaction` (`cancelation_usecase.go`) | Updates transaction to `CANCELED_BY_USER`, but never publishes `transaction.canceled`. | Reserved stock in `product-svc` is never restored if this flow is invoked. |
 
 ---
 
@@ -45,8 +46,11 @@ flowchart LR
 2. **Add Debezium Server (`quay.io/debezium/server`)**
    - Configure `debezium/application.properties` with:
      - **Source:** PostgreSQL (`pgoutput` plugin) watching `public.outbox_events` in `TRANSACTION_DB_NAME`.
-     - **Transform:** Debezium `EventRouter` SMT to route each outbox row to its NATS subject (`transaction.committed`, `transaction.canceled`, `transaction.expired`, `transaction.settled`) with the raw JSON payload.
+     - **Transform:** Debezium `EventRouter` SMT to route each outbox row to its NATS subject (`transaction.committed`, `transaction.canceled`, `transaction.expired`, `transaction.settled`) with the raw JSON payload:
+       - Set `route.topic.replacement=${routedByValue}` (otherwise `EventRouter` defaults to `outbox.event.<aggregatetype>`).
+       - Set `table.expand.json.payload=true` and `debezium.format.value.schemas.enable=false` so `product-svc` receives raw `{"transaction_id":"...","status":"..."}` JSON without schema wrappers or string-escaping.
      - **Sink:** Native `nats-jetstream` sink pointing to the existing `nats` container (`TRANSACTION_STREAM`).
+   - **Stream Startup Dependency:** `TRANSACTION_STREAM` is currently created by `product-svc` (`InitTransactionStream`). Ensure the stream exists before Debezium begins publishing (either via startup ordering or a NATS stream init step).
 
 ### Phase 2: Outbox Table & Repository (`transaction-svc`)
 1. **Database Migration** (`transaction-svc/db/migrations/`)
@@ -63,6 +67,7 @@ flowchart LR
      ```
 2. **Entity & Repository**
    - Create `entity.OutboxEvent` and `repository.OutboxRepository` with `Insert(ctx, tx, event)` accepting `store.Querier` / `store.Transaction`.
+   - **Table Growth / Cleanup:** Since Debezium reads from PostgreSQL WAL, `outbox_events` rows are not automatically deleted. Either delete the row immediately after insert within the same transaction (Debezium still captures the `INSERT` from WAL) or add a periodic cleanup job.
 
 ### Phase 3: Atomic Outbox Writes (`transaction-svc`)
 Replace post-commit `messagingAdapter.Publish(...)` calls with `outboxRepo.Insert(ctx, tx, ...)` **inside** the same `store.BeginTransaction`:
@@ -72,12 +77,23 @@ Replace post-commit `messagingAdapter.Publish(...)` calls with `outboxRepo.Inser
 2. **`ExpireFinalTransaction`**:
    - Insert `transaction.expired` into `outbox_events` inside the same SQL transaction that sets `EXPIRED_CHECKED_INVALID`.
 3. **`CheckAndUpdateTransaction`**:
-   - Insert `transaction.settled` / `transaction.expired` / `transaction.canceled` into `outbox_events` inside the same SQL transaction that updates the transaction status.
+   - Insert `transaction.settled` (`TransactionStatusSuccess`), `transaction.expired` (both `TransactionStatusExpired` **and** `TransactionStatusFailed`), or `transaction.canceled` (`TransactionStatusCancelled`) into `outbox_events` inside the same SQL transaction that updates the transaction status.
+   - Placing the insert inside the transaction after `UpdateCallback` also ensures no event is emitted on early returns (e.g., when `InternalStatus` is already final or `MidtransTransactionStatus == pending`).
+4. **`CancelPendingTransaction`** (`cancelation_usecase.go`):
+   - Insert `transaction.canceled` into `outbox_events` inside the same SQL transaction that marks the transaction `CANCELED_BY_USER`.
+5. **Wiring Scope**:
+   - Inject `OutboxRepository` in both `transaction-svc/cmd/web/main.go` and `transaction-svc/cmd/worker/main.go`.
+   - Keep `MessagingAdapter` for `listener_usecase.go` (`webhook.notify`), which is outside the transactional outbox scope.
 
-### Phase 4: Consumer Idempotency (`product-svc`)
-Because CDC + Outbox provides **at-least-once** delivery:
-1. Verify all `product-svc` NATS consumers (`transaction.committed`, `transaction.settled`, `transaction.canceled`, `transaction.expired`) guard against duplicate delivery (e.g., check current `product_transactions.status` before mutating or restoring stock so stock is never restored twice).
-2. Confirm the JSON payload emitted by Debezium `EventRouter` deserializes cleanly into `event.TransactionEvent`.
+### Phase 4: Consumer Idempotency & Safety (`product-svc`)
+Because CDC + Outbox provides **at-least-once** delivery and current consumers do **not** guard against duplicates or out-of-order events:
+1. **Prevent double stock restoration** in `updateAndRestoreProductTransactions` (`product_transaction_usecase.go`):
+   - Check the current `product_transactions.status` before calling `RestoreQuantity`; if already `CANCELED`, `EXPIRED`, or `SETTLED`, treat as a no-op and return `nil`.
+2. **Prevent state regression** in `updateProductTransactionsStatus` (`product_transaction_usecase.go`):
+   - Guard valid state transitions so an out-of-order or retried `transaction.committed` cannot overwrite `SETTLED`, `CANCELED`, or `EXPIRED`.
+3. **Avoid consumer panics** in `consumer_handler.go`:
+   - Replace `uuid.MustParse(event.TransactionID)` with `uuid.Parse(event.TransactionID)` and handle parse errors gracefully instead of panicking the consumer goroutine.
+4. Confirm the JSON payload emitted by Debezium `EventRouter` deserializes cleanly into `event.TransactionEvent`.
 
 ### Phase 5: Verification
 1. Start infrastructure (`docker compose up -d`), run migrations, and verify Debezium creates the PostgreSQL logical replication slot.
